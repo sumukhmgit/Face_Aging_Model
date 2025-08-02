@@ -25,7 +25,7 @@ def main():
     parser.add_argument('--lr', type=float, default=0.0002, help='Learning rate for optimizers')
     parser.add_argument('--weight_decay', type=float, default=0.0, help='Weight decay (L2 regularization)')
     parser.add_argument('--augment_rotation', type=float, default=10.0, help='Max degrees for random rotation augmentation')
-    parser.add_argument('--max_epochs', type=int, default=100, help='Number of training epochs')
+    parser.add_argument('--max_epochs', type=int, default=10, help='Number of training epochs')
     parser.add_argument('--gpus', type=int, default=1, help='Number of GPUs to use (0 for CPU)')
     args = parser.parse_args()
 
