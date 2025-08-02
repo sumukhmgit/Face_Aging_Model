@@ -7,7 +7,7 @@ from torch.utils.data import DataLoader
 from torchvision import transforms
 from torchvision.utils import make_grid
 
-from preprocessing.dataset import ImagetoImageDataset
+from dataset import ImagetoImageDataset
 from model import Generator, Discriminator
 
 class AgingGAN(pl.LightningModule):
@@ -17,6 +17,7 @@ class AgingGAN(pl.LightningModule):
     def __init__(self, hparams):
         super(AgingGAN, self).__init__()
         self.save_hyperparameters(hparams)
+        self.automatic_optimization = False
         # Generators and Discriminators
         self.genA2B = Generator(ngf=self.hparams['ngf'], n_residual_blocks=self.hparams['n_blocks'])
         self.genB2A = Generator(ngf=self.hparams['ngf'], n_residual_blocks=self.hparams['n_blocks'])
@@ -32,71 +33,99 @@ class AgingGAN(pl.LightningModule):
         # Forward using generator A2B by default
         return self.genA2B(x)
 
-    def training_step(self, batch, batch_idx, optimizer_idx):
+    def training_step(self, batch, batch_idx):
+        # fetch both optimizers
+        opt_g, opt_d = self.optimizers()
+
         real_A, real_B = batch  # Domain A (young), Domain B (old)
 
-        # Generator update
-        if optimizer_idx == 0:
-            # Identity loss
-            same_B = self.genA2B(real_B)
-            loss_identity_B = F.l1_loss(same_B, real_B) * self.hparams['identity_weight']
-            same_A = self.genB2A(real_A)
-            loss_identity_A = F.l1_loss(same_A, real_A) * self.hparams['identity_weight']
-            # GAN loss
-            fake_B = self.genA2B(real_A)
-            pred_fake = self.disGB(fake_B)
-            loss_GAN_A2B = F.mse_loss(pred_fake, torch.ones_like(pred_fake)) * self.hparams['adv_weight']
-            fake_A = self.genB2A(real_B)
-            pred_fake = self.disGA(fake_A)
-            loss_GAN_B2A = F.mse_loss(pred_fake, torch.ones_like(pred_fake)) * self.hparams['adv_weight']
-            # Cycle consistency loss
-            recovered_A = self.genB2A(fake_B)
-            loss_cycle_ABA = F.l1_loss(recovered_A, real_A) * self.hparams['cycle_weight']
-            recovered_B = self.genA2B(fake_A)
-            loss_cycle_BAB = F.l1_loss(recovered_B, real_B) * self.hparams['cycle_weight']
-            # Total generator loss
-            g_loss = (loss_identity_A + loss_identity_B +
-                      loss_GAN_A2B + loss_GAN_B2A +
-                      loss_cycle_ABA + loss_cycle_BAB)
-            self.generated_B = fake_B
-            self.generated_A = fake_A
-            self.real_A = real_A
-            self.real_B = real_B
-            # Logging
-            self.log('Loss/Generator', g_loss, prog_bar=True)
-            if batch_idx % 500 == 0:
-                # Log example images to TensorBoard
-                self.genA2B.eval()
-                self.genB2A.eval()
-                fake_A = self.genB2A(real_B)
-                fake_B = self.genA2B(real_A)
-                self.logger.experiment.add_image('Real/A', make_grid(self.real_A, normalize=True), self.current_epoch)
-                self.logger.experiment.add_image('Real/B', make_grid(self.real_B, normalize=True), self.current_epoch)
-                self.logger.experiment.add_image('Generated/A', make_grid(fake_A, normalize=True), self.current_epoch)
-                self.logger.experiment.add_image('Generated/B', make_grid(fake_B, normalize=True), self.current_epoch)
-                self.genA2B.train()
-                self.genB2A.train()
-            return {'loss': g_loss}
+        # ----- GENERATOR STEP -----
+        opt_g.zero_grad()
 
-        # Discriminator update
-        if optimizer_idx == 1:
-            # Discriminator A (real A vs fake A)
-            pred_real = self.disGA(real_A)
-            loss_D_real = F.mse_loss(pred_real, torch.ones_like(pred_real))
-            fake_A = self.generated_A.detach()
-            pred_fake = self.disGA(fake_A)
-            loss_D_fake = F.mse_loss(pred_fake, torch.zeros_like(pred_fake))
-            loss_D_A = (loss_D_real + loss_D_fake) * 0.5
-            # Discriminator B (real B vs fake B)
-            pred_real = self.disGB(real_B)
-            loss_D_real = F.mse_loss(pred_real, torch.ones_like(pred_real))
-            fake_B = self.generated_B.detach()
-            pred_fake = self.disGB(fake_B)
-            loss_D_fake = F.mse_loss(pred_fake, torch.zeros_like(pred_fake))
-            loss_D_B = (loss_D_real + loss_D_fake) * 0.5
-            d_loss = loss_D_A + loss_D_B
-            self.log('Loss/Discriminator', d_loss, prog_bar=True)
-            return {'loss': d_loss}
+        # Identity loss
+        same_B = self.genA2B(real_B)
+        loss_id_B = F.l1_loss(same_B, real_B) * self.hparams['identity_weight']
+        same_A = self.genB2A(real_A)
+        loss_id_A = F.l1_loss(same_A, real_A) * self.hparams['identity_weight']
+
+        # GAN loss
+        fake_B = self.genA2B(real_A)
+        pred_fake_B = self.disGB(fake_B)
+        loss_gan_A2B = F.mse_loss(pred_fake_B, torch.ones_like(pred_fake_B)) * self.hparams['adv_weight']
+
+        fake_A = self.genB2A(real_B)
+        pred_fake_A = self.disGA(fake_A)
+        loss_gan_B2A = F.mse_loss(pred_fake_A, torch.ones_like(pred_fake_A)) * self.hparams['adv_weight']
+
+        # Cycle-consistency
+        recov_A = self.genB2A(fake_B)
+        loss_cycle_ABA = F.l1_loss(recov_A, real_A) * self.hparams['cycle_weight']
+        recov_B = self.genA2B(fake_A)
+        loss_cycle_BAB = F.l1_loss(recov_B, real_B) * self.hparams['cycle_weight']
+
+        # Total generator loss
+        g_loss = (loss_id_A + loss_id_B +
+                  loss_gan_A2B + loss_gan_B2A +
+                  loss_cycle_ABA + loss_cycle_BAB)
+
+        # backward + step
+        self.manual_backward(g_loss)
+        opt_g.step()
+
+        # cache for D step & logging
+        self.generated_A = fake_A
+        self.generated_B = fake_B
+        self.real_A = real_A
+        self.real_B = real_B
+        self.log('Loss/Generator', g_loss, prog_bar=True)
+
+        # optional: log images every N batches
+        if batch_idx % 500 == 0:
+            self.genA2B.eval()
+            self.genB2A.eval()
+            img_fake_A = self.genB2A(real_B)
+            img_fake_B = self.genA2B(real_A)
+            self.logger.experiment.add_image('Real/A',
+                                            make_grid(self.real_A, normalize=True),
+                                            self.current_epoch)
+            self.logger.experiment.add_image('Real/B',
+                                            make_grid(self.real_B, normalize=True),
+                                            self.current_epoch)
+            self.logger.experiment.add_image('Fake/A',
+                                            make_grid(img_fake_A, normalize=True),
+                                            self.current_epoch)
+            self.logger.experiment.add_image('Fake/B',
+                                            make_grid(img_fake_B, normalize=True),
+                                            self.current_epoch)
+            self.genA2B.train()
+            self.genB2A.train()
+
+        # ----- DISCRIMINATOR STEP -----
+        opt_d.zero_grad()
+
+        # Discriminator A
+        pred_real_A = self.disGA(real_A)
+        loss_D_real_A = F.mse_loss(pred_real_A, torch.ones_like(pred_real_A))
+        pred_fake_A = self.disGA(self.generated_A.detach())
+        loss_D_fake_A = F.mse_loss(pred_fake_A, torch.zeros_like(pred_fake_A))
+        loss_D_A = 0.5 * (loss_D_real_A + loss_D_fake_A)
+
+        # Discriminator B
+        pred_real_B = self.disGB(real_B)
+        loss_D_real_B = F.mse_loss(pred_real_B, torch.ones_like(pred_real_B))
+        pred_fake_B = self.disGB(self.generated_B.detach())
+        loss_D_fake_B = F.mse_loss(pred_fake_B, torch.zeros_like(pred_fake_B))
+        loss_D_B = 0.5 * (loss_D_real_B + loss_D_fake_B)
+
+        d_loss = loss_D_A + loss_D_B
+
+        # backward + step
+        self.manual_backward(d_loss)
+        opt_d.step()
+        self.log('Loss/Discriminator', d_loss, prog_bar=True)
+
+        return {'loss': g_loss, 'd_loss': d_loss}
+
 
     def configure_optimizers(self):
         g_optim = torch.optim.Adam(itertools.chain(self.genA2B.parameters(), self.genB2A.parameters()),

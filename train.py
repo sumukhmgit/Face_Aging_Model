@@ -13,7 +13,7 @@ def main():
     parser.add_argument('--domainB_dir', type=str, default=os.path.join('data', 'processed', 'trainB'),
                         help='Directory for domain B (old) images')
     # Training hyperparameters
-    parser.add_argument('--batch_size', type=int, default=16, help='Batch size for training')
+    parser.add_argument('--batch_size', type=int, default=2, help='Batch size for training')
     parser.add_argument('--num_workers', type=int, default=4, help='Number of dataloader workers')
     parser.add_argument('--img_size', type=int, default=256, help='Size of input images (already resized)')
     parser.add_argument('--ngf', type=int, default=64, help='Base channel count for generator')
